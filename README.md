@@ -1,56 +1,91 @@
-# netconnect
-NetConnect is a JavaFX-based LAN communication system built using Java Network Programming, featuring real-time messaging, UDP device discovery, multithreading, NIO file transfer, and secure communication.
+# NetConnect
 
-## Foundation baseline
+NetConnect is a Java 21 JavaFX LAN communication system with TLS/TCP control, authenticated sessions, group/private chat, UDP presence components, and NIO file transfer.
 
-This repository follows the proposed NetConnect SRS v1.0. The current foundation branch provides the Maven reactor, frozen shared protocol contracts, configuration defaults, a headless server launcher, and a JavaFX shell. Feature implementations are intentionally deferred until the foundation PR and shared contracts are reviewed by all members.
+## Current implementation
 
-### Requirements
+The current `development` branch contains:
+
+- Maven modules: `common`, `server`, and `client`.
+- TLS 1.3 control transport on port `5050`; TLS 1.2 requires explicit opt-in.
+- Shared-code authentication with case-insensitive active display-name protection.
+- Bounded server session workers and lifecycle cleanup.
+- Group and private chat routing with roster delivery.
+- UDP presence encoder/service and client liveness components.
+- NIO file transfer on port `5052`, transfer tickets, path sanitization, progress UI, and SHA-256 verification.
+- JavaFX login, chat, online-users, and file-transfer views.
+
+The production bootstrap currently starts the TLS control listener and NIO file-transfer service. The UDP presence service exists in its owned module but is not started by the production bootstrap yet. File bytes on the NIO channel are plaintext in v1; TLS protects the control channel only.
+
+## Requirements
 
 - Java 21
 - Maven 3.9+
-- JavaFX 21 runtime support for the client
+- Windows JavaFX runtime dependencies are resolved by Maven.
 
-### Build and test
+## Build and test
 
-From PowerShell:
+From PowerShell at `D:\netconnect`:
 
 ```powershell
 mvn -B clean verify
 ```
 
-### Run the server foundation shell
+This builds all modules and runs the common, server, and JavaFX client tests.
+
+## Server setup and launch
+
+The server requires a PKCS12 keystore and a non-empty shared access code. Do not commit either credential or keystore.
+
+Set these values in the server PowerShell session:
 
 ```powershell
-mvn -pl server -am package
-java -cp "server\target\classes;common\target\classes" com.netconnect.server.bootstrap.NetConnectServer
+$env:NETCONNECT_ACCESS_CODE = '<local-access-code>'
+$env:NETCONNECT_KEY_STORE = 'C:\path\to\server.p12'
+$env:NETCONNECT_KEY_STORE_PASSWORD = '<keystore-password>'
 ```
 
-The server shell logs startup and waits for a clean shutdown with Ctrl+C. It does not yet bind network sockets.
-
-### Run the JavaFX client shell
+Build/install the reactor artifacts locally, then launch through Maven. The Exec plugin uses the server module's complete runtime dependency graph, including `common` and Jackson:
 
 ```powershell
-mvn -B -pl common -am install
+mvn -B -pl server -am install -DskipTests
+mvn -f server\pom.xml org.codehaus.mojo:exec-maven-plugin:3.5.0:java
+```
+
+The server reports the TLS control port and remains running until Ctrl+C. Default ports are control `5050` and NIO transfer `5052`.
+
+## JavaFX client setup and launch
+
+For a development certificate, configure the matching truststore and optional server host:
+
+```powershell
+$env:NETCONNECT_SERVER_HOST = 'localhost'
+$env:NETCONNECT_TRUST_STORE = 'C:\path\to\trusted.p12'
+$env:NETCONNECT_TRUST_STORE_PASSWORD = '<truststore-password>'
+```
+
+Install the shared module, then launch the JavaFX application through the pinned JavaFX Maven plugin:
+
+```powershell
+mvn -B -pl common -am install -DskipTests
 mvn -f client\pom.xml org.openjfx:javafx-maven-plugin:0.0.8:run
 ```
 
-The client shell contains status, chat, online-user, file-transfer, and login placeholders. Blocking network work must remain outside the JavaFX Application Thread.
+The client starts at the secure login screen. Enter the server host, display name, and the same access code used by the server. Network work runs outside the JavaFX Application Thread.
 
-### Fixed defaults
+## Configuration
 
-| Purpose | Default |
-| --- | ---: |
-| TLS/TCP control | 5050 |
-| UDP presence | 5051 |
-| NIO file transfer | 5052 |
-| Control protocol | UTF-8 newline-delimited JSON, max 16 KiB |
-| Maximum file | 20 MiB |
+Non-secret defaults are documented in `.env.example`. Security-specific variables and local certificate setup are documented in [server security documentation](server/src/main/resources/com/netconnect/server/security/SECURITY.md). Never commit access codes, passwords, private keys, truststores, or machine-specific paths.
 
-Override non-secret values with the variables in `.env.example` or matching Java system properties. Never commit access codes, certificates, keys, or real environment files.
+## Project structure
 
-### Collaboration
+```text
+common/  shared protocol, DTOs, configuration, and service contracts
+server/  bootstrap, sessions, chat, discovery, security, and transfer services
+client/  JavaFX shell, login, chat, discovery, and transfer views
+docs/    protocol, architecture, evidence, and member notes
+```
 
-`main` is stable, `development` is the integration branch, and foundation/feature work is submitted through pull requests. The foundation branch is `feature/234106t-foundation`; later concurrency work must start only after the foundation PR is approved and merged.
+## Collaboration
 
-See [docs/architecture/FOUNDATION.md](docs/architecture/FOUNDATION.md), [docs/contracts/PROTOCOL.md](docs/contracts/PROTOCOL.md), and [docs/contracts/CONTRACT_DECISIONS.md](docs/contracts/CONTRACT_DECISIONS.md).
+`main` is stable, `development` is the integration branch, and feature work is submitted through pull requests. Shared contracts and ownership boundaries are documented in [docs/contracts/CONTRACT_DECISIONS.md](docs/contracts/CONTRACT_DECISIONS.md) and [docs/contracts/PROTOCOL.md](docs/contracts/PROTOCOL.md).
