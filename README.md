@@ -15,7 +15,7 @@ The current `development` branch contains:
 - NIO file transfer on port `5052`, transfer tickets, path sanitization, progress UI, and SHA-256 verification.
 - JavaFX login, chat, online-users, and file-transfer views.
 
-The production bootstrap currently starts the TLS control listener and NIO file-transfer service. The UDP presence service exists in its owned module but is not started by the production bootstrap yet. File bytes on the NIO channel are plaintext in v1; TLS protects the control channel only.
+The production bootstrap currently starts the TLS control listener (`5050`), UDP presence service (`5051`), and NIO file-transfer service (`5052`). File bytes on the NIO channel are plaintext in v1; TLS protects the control channel only.
 
 ## Requirements
 

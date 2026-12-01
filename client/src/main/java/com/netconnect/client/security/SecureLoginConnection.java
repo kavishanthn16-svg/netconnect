@@ -45,6 +45,10 @@ public final class SecureLoginConnection implements AutoCloseable {
     }
 
     public synchronized Envelope login(NetConnectConfig config, String name, String accessCode) throws IOException {
+        return login(config, name, accessCode, null);
+    }
+
+    public synchronized Envelope login(NetConnectConfig config, String name, String accessCode, Integer udpPort) throws IOException {
         close();
         if (name == null || name.isBlank() || name.length() < 3 || name.length() > 24
                 || name.codePoints().anyMatch(Character::isISOControl)
@@ -61,6 +65,9 @@ public final class SecureLoginConnection implements AutoCloseable {
             socket.startHandshake();
             UUID id = UUID.randomUUID();
             var payload = JsonNodeFactory.instance.objectNode().put("displayName", name).put("accessCode", accessCode);
+            if (udpPort != null && udpPort >= 1 && udpPort <= 65535) {
+                payload.put("udpPort", udpPort);
+            }
             Envelope request = Envelope.request(EventType.AUTH_LOGIN, id, null, payload);
             socket.getOutputStream().write((EnvelopeCodec.encode(request) + "\n").getBytes(StandardCharsets.UTF_8));
             socket.getOutputStream().flush();

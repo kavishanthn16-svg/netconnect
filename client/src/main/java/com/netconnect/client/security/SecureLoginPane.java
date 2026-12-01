@@ -1,5 +1,7 @@
 package com.netconnect.client.security;
 
+import com.netconnect.client.discovery.PresenceLiveness;
+import com.netconnect.client.discovery.UdpPresenceReceiver;
 import com.netconnect.common.config.NetConnectConfig;
 import com.netconnect.common.protocol.EventType;
 import com.netconnect.common.protocol.Envelope;
@@ -16,6 +18,10 @@ import java.util.function.Consumer;
 /** Reusable security-only view; exposes authentication to a future shell without owning it. */
 public final class SecureLoginPane extends VBox {
     private final Label connectionFeedback = new Label();
+    private Consumer<PresenceLiveness.State> presenceStateListener;
+    private UdpPresenceReceiver pendingPresenceReceiver;
+    private NetConnectConfig lastTargetConfig;
+
     public SecureLoginPane(SecureLoginConnection connection, NetConnectConfig config) {
         this(connection, config, ignored -> { });
     }
@@ -100,7 +106,39 @@ public final class SecureLoginPane extends VBox {
             progress.setVisible(true);
             Ui.feedback(feedback, INFORMATION, "Connecting... Checking the server's identity.");
             Task<Envelope> task = new Task<>() {
-                @Override protected Envelope call() throws Exception { return connection.login(target, displayName, secret); }
+                private UdpPresenceReceiver receiver;
+
+                @Override protected Envelope call() throws Exception {
+                    Integer udpPort = null;
+                    if (presenceStateListener != null) {
+                        receiver = new UdpPresenceReceiver(presenceStateListener);
+                        udpPort = receiver.localUdpPort();
+                    }
+                    try {
+                        Envelope response = connection.login(target, displayName, secret, udpPort);
+                        if (response.type() != EventType.AUTH_OK && receiver != null) {
+                            receiver.onLoginFailed();
+                            receiver = null;
+                        }
+                        return response;
+                    } catch (Exception failure) {
+                        if (receiver != null) {
+                            receiver.onLoginFailed();
+                            receiver = null;
+                        }
+                        throw failure;
+                    }
+                }
+
+                @Override protected void succeeded() {
+                    if (getValue().type() == EventType.AUTH_OK) {
+                        if (pendingPresenceReceiver != null) {
+                            pendingPresenceReceiver.close();
+                        }
+                        pendingPresenceReceiver = receiver;
+                        lastTargetConfig = target;
+                    }
+                }
             };
             task.setOnSucceeded(done -> {
                 form.setDisable(false);
@@ -152,6 +190,20 @@ public final class SecureLoginPane extends VBox {
     }
     public void showConnectionNotice(String message) {
         Ui.feedback(connectionFeedback, message.startsWith("Connection lost") ? WARNING : NEUTRAL, message);
+    }
+
+    public void setPresenceStateListener(Consumer<PresenceLiveness.State> listener) {
+        this.presenceStateListener = listener;
+    }
+
+    public UdpPresenceReceiver detachPresenceReceiver() {
+        UdpPresenceReceiver receiver = pendingPresenceReceiver;
+        pendingPresenceReceiver = null;
+        return receiver;
+    }
+
+    public NetConnectConfig lastTargetConfig() {
+        return lastTargetConfig;
     }
 
     private static void run(Task<?> task) {

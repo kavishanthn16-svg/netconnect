@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.netconnect.common.config.NetConnectConfig;
 import com.netconnect.common.contracts.*;
 import com.netconnect.common.protocol.*;
+import com.netconnect.server.discovery.UdpPresenceService;
 import com.netconnect.server.session.*;
 import com.netconnect.server.transfer.NioTransferService;
 import javax.net.ssl.*;
@@ -24,6 +25,7 @@ public final class SecureControlApplication implements AutoCloseable, ControlGat
     private final ConcurrentMap<String, Peer> peers = new ConcurrentHashMap<>();
     private final SSLServerSocket listener;
     private final NioTransferService transfers;
+    private final UdpPresenceService presence;
     private final AuthService auth;
     private final ThreadLocal<UUID> requestId = new ThreadLocal<>();
     private final com.netconnect.server.chat.ChatEnvelopeHandler chat = new com.netconnect.server.chat.ChatEnvelopeHandler(
@@ -45,13 +47,25 @@ public final class SecureControlApplication implements AutoCloseable, ControlGat
         auth = testCode == null ? new EnvironmentAuthService(registry) : new EnvironmentAuthService(registry, () -> testCode);
         listener = TlsControlServer.bind(config, context, Boolean.parseBoolean(System.getenv("NETCONNECT_ALLOW_TLS12")));
         NioTransferService service = null;
+        UdpPresenceService presenceService = new UdpPresenceService(
+                config,
+                "netconnect-" + UUID.randomUUID().toString().substring(0, 8),
+                session -> {
+                    Peer peer = peers.get(session.sessionId());
+                    return peer == null ? null : peer.socket.getInetAddress();
+                },
+                registry::rosterRevision
+        );
         try {
             service = new NioTransferService(config, registry, this, java.time.Clock.systemUTC(), config.fileStagingDirectory());
             service.start();
+            presenceService.start();
             transfers = service;
+            presence = presenceService;
         } catch (IOException | RuntimeException failure) {
             listener.close();
             if (service != null) service.close();
+            presenceService.stop();
             workers.close();
             throw failure;
         }
@@ -74,9 +88,20 @@ public final class SecureControlApplication implements AutoCloseable, ControlGat
     }
 
     @Override public void connected(Session session, SSLSocket socket) throws IOException {
+        connected(session, socket, null);
+    }
+
+    @Override public void connected(Session session, SSLSocket socket, Integer udpPort) throws IOException {
         Peer peer = new Peer(socket);
         peers.put(session.sessionId(), peer);
         peer.writer.start();
+        if (udpPort != null) {
+            try {
+                presence.registerEndpoint(session, udpPort);
+            } catch (RuntimeException ignored) {
+                // UDP presence hints are best-effort and non-authoritative.
+            }
+        }
         roster();
     }
 
@@ -128,6 +153,7 @@ public final class SecureControlApplication implements AutoCloseable, ControlGat
                 .ifPresent(session -> sendRoster(session, UUID.randomUUID())));
     }
     @Override public void disconnected(String sessionId) {
+        presence.unregisterEndpoint(sessionId);
         Peer peer = peers.remove(sessionId);
         if (peer != null) peer.close();
         transfers.handleDisconnect(sessionId);
@@ -141,6 +167,7 @@ public final class SecureControlApplication implements AutoCloseable, ControlGat
         peers.values().forEach(Peer::close);
         try { lifecycle.close(); }
         catch (InterruptedException interrupted) { workers.close(); Thread.currentThread().interrupt(); }
+        presence.stop();
         transfers.close();
         peers.clear();
     }
