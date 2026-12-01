@@ -56,6 +56,21 @@ if (-not (Test-Path 'server\target\classes') -or -not (Test-Path 'common\target\
     if ($LASTEXITCODE -ne 0) { throw 'Maven build failed.' }
 }
 
+# Host that the server tells clients to use for file transfers (port 5052). It MUST be reachable by
+# other PCs, so 'localhost' is wrong. Use NETCONNECT_SERVER_HOST if set, else the Wi-Fi IP, else ask.
+if (-not $env:NETCONNECT_SERVER_HOST -or $env:NETCONNECT_SERVER_HOST -eq 'localhost') {
+    $cands = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.InterfaceAlias -notmatch 'vEthernet|WSL|VirtualBox|VMware|Loopback' })
+    $wifi = $cands | Where-Object { $_.InterfaceAlias -match '^Wi-?Fi|Wireless' } | Select-Object -First 1
+    if ($wifi) { $env:NETCONNECT_SERVER_HOST = $wifi.IPAddress }
+    elseif ($cands.Count -ge 1) {
+        $cands | ForEach-Object { Write-Host "   $($_.IPAddress) ($($_.InterfaceAlias))" }
+        $typed = Read-Host "Type the IP other PCs should use for file transfers [$($cands[0].IPAddress)]"
+        $env:NETCONNECT_SERVER_HOST = $(if ($typed) { $typed } else { $cands[0].IPAddress })
+    }
+}
+Write-Host "File-transfer host advertised to clients: $env:NETCONNECT_SERVER_HOST"
+
 $lan = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
     ForEach-Object { "$($_.IPAddress) ($($_.InterfaceAlias))" })
