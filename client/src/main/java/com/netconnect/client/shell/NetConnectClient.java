@@ -6,6 +6,7 @@ import com.netconnect.common.protocol.*;
 import com.netconnect.client.security.*;
 import com.netconnect.client.transfer.FileTransferPane;
 import com.netconnect.client.discovery.OnlineUsersPane;
+import com.netconnect.client.discovery.UdpPresenceReceiver;
 import com.netconnect.client.chat.ChatPane;
 import com.netconnect.client.chat.ChatSender;
 import javafx.application.Application;
@@ -16,13 +17,19 @@ import static com.netconnect.client.ui.Ui.Tone.*;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
+import javax.net.ssl.SSLSocket;
+import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Existing application shell with security-owned login and retained TLS transport. */
 public final class NetConnectClient extends Application {
     private SecureLoginConnection login;
+    private SecureLoginPane loginPane;
     private AuthenticatedControlConnection control;
+    private UdpPresenceReceiver presence;
+    private final AtomicReference<OnlineUsersPane> presenceUsers = new AtomicReference<>();
     private FileTransferPane transfers;
     private ChatPane chats;
     private Stage stage;
@@ -50,6 +57,11 @@ public final class NetConnectClient extends Application {
     private void showLogin() { showLogin(null); }
     private void showLogin(String message) {
         var pane = new SecureLoginPane(login, NetConnectConfig.load(), this::authenticated);
+        pane.setPresenceStateListener(state -> {
+            OnlineUsersPane target = presenceUsers.get();
+            if (target != null) target.onLivenessChanged(state);
+        });
+        loginPane = pane;
         if (message != null) pane.showConnectionNotice(message);
         ScrollPane scroll = new ScrollPane(pane);
         scroll.setFitToWidth(true);
@@ -58,10 +70,24 @@ public final class NetConnectClient extends Application {
     }
     private void authenticated(Envelope result) {
         if (stopped) return;
+        UdpPresenceReceiver receiver = loginPane == null ? null : loginPane.detachPresenceReceiver();
+        NetConnectConfig targetConfig = loginPane == null || loginPane.lastTargetConfig() == null
+                ? NetConnectConfig.load() : loginPane.lastTargetConfig();
         try {
-            var connection = new AuthenticatedControlConnection(login.detachAuthenticatedSocket(), result.sessionId());
+            SSLSocket tlsSocket = login.detachAuthenticatedSocket();
+            var connection = new AuthenticatedControlConnection(tlsSocket, result.sessionId());
             control = connection;
             var users = new OnlineUsersPane();
+            presenceUsers.set(users);
+            presence = receiver;
+            if (receiver != null) {
+                try {
+                    receiver.onAuthenticated(new InetSocketAddress(tlsSocket.getInetAddress(), targetConfig.udpPort()));
+                } catch (RuntimeException ignored) {
+                    receiver.close();
+                    if (presence == receiver) presence = null;
+                }
+            }
             transfers = new FileTransferPane();
             var filePane = transfers;
             filePane.setOnOfferRequested(offer -> connection.send(EventType.FILE_OFFER,
@@ -181,11 +207,19 @@ public final class NetConnectClient extends Application {
                 chat.setSendingEnabled(false);
                 chat.close();
                 filePane.shutdown();
+                presenceUsers.compareAndSet(users, null);
+                if (receiver != null) receiver.onDisconnected();
+                if (presence == receiver) presence = null;
                 if (control == connection) { control = null; transfers = null; if (!stopped) showLogin(disconnectRequested[0]
                         ? "Disconnected. You can connect again when you're ready."
                         : "Connection lost. Check your network and connect again."); }
             }));
-        } catch (java.io.IOException failure) { showLogin(); }
+        } catch (java.io.IOException failure) {
+            presenceUsers.set(null);
+            if (receiver != null) receiver.close();
+            if (presence == receiver) presence = null;
+            showLogin();
+        }
     }
     private Scene styledScene(javafx.scene.Parent root, double width, double height) {
         Scene previous = stage.getScene();
@@ -196,6 +230,8 @@ public final class NetConnectClient extends Application {
     }
     @Override public void stop() {
         stopped = true;
+        presenceUsers.set(null);
+        if (presence != null) { presence.close(); presence = null; }
         if (transfers != null) transfers.shutdown();
         if (chats != null) chats.close();
         if (control != null) control.close();

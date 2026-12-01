@@ -39,6 +39,9 @@ public final class TlsControlServer {
     /** Security-owned lifecycle adapter; shared service contracts remain unchanged. */
     public interface Handler {
         void connected(Session session, SSLSocket socket) throws IOException;
+        default void connected(Session session, SSLSocket socket, Integer udpPort) throws IOException {
+            connected(session, socket);
+        }
         void request(Session session, Envelope request) throws IOException;
         void disconnected(String sessionId);
     }
@@ -46,6 +49,7 @@ public final class TlsControlServer {
     public static void serve(SSLSocket socket, AuthService auth, SessionRegistry registry, Handler handler) throws IOException {
         String authenticatedId = null;
         String authenticatedName = null;
+        Integer authenticatedUdpPort = null;
         int deniedAttempts = 0;
         try (socket) {
             // Preserve the listener's TLS 1.2 opt-in while excluding legacy protocols.
@@ -73,6 +77,13 @@ public final class TlsControlServer {
                     if (result.authenticated()) {
                         authenticatedId = result.sessionId();
                         authenticatedName = result.displayName();
+                        var udpPortNode = request.payload().get("udpPort");
+                        if (udpPortNode != null && udpPortNode.isIntegralNumber() && udpPortNode.canConvertToInt()) {
+                            int port = udpPortNode.intValue();
+                            if (port >= 1 && port <= 65535) {
+                                authenticatedUdpPort = port;
+                            }
+                        }
                         payload.put("sessionId", authenticatedId).put("displayName", authenticatedName);
                     } else {
                         deniedAttempts++;
@@ -100,7 +111,7 @@ public final class TlsControlServer {
                     output.flush();
                 }
                 if (responseType == EventType.AUTH_OK && handler != null)
-                    handler.connected(registry.getByDisplayName(authenticatedName).orElseThrow(), socket);
+                    handler.connected(registry.getByDisplayName(authenticatedName).orElseThrow(), socket, authenticatedUdpPort);
                 if (deniedAttempts >= 5) break;
             }
         } finally {

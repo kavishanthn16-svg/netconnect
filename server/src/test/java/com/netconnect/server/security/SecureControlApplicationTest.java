@@ -20,6 +20,8 @@ import java.security.KeyStore;
 import java.util.Map;
 import java.util.UUID;
 import javax.net.ssl.SSLServerSocket;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -100,6 +102,9 @@ class SecureControlApplicationTest {
             assertEquals(0, workers.activeTaskCount());
             assertEquals(0, workers.queuedTaskCount());
             assertFalse(nioWorker.isAlive(), "Production NIO worker must stop");
+            Object presence = field(application, "presence");
+            assertNull(field(presence, "socket"), "Production UDP presence socket must close on shutdown");
+            assertTrue((Boolean) field(presence, "stopped"), "Production UDP presence service must stop");
             for (Socket client : clients) {
                 try {
                     int trailingBytes = 0;
@@ -116,6 +121,58 @@ class SecureControlApplicationTest {
             for (Socket client : clients) client.close();
             acceptor.join(3000);
             nioWorker.join(3000);
+        }
+    }
+
+    @Test @Timeout(30)
+    void authLoginRegistersAndDisconnectUnregistersUdpPresenceEndpoint() throws Exception {
+        int controlPort;
+        int transferPort;
+        int udpPort;
+        try (var control = new ServerSocket(0); var transfer = new ServerSocket(0); var udp = new DatagramSocket(0)) {
+            controlPort = control.getLocalPort();
+            transferPort = transfer.getLocalPort();
+            udpPort = udp.getLocalPort();
+        }
+        SSLContext context = testContext();
+        var config = new NetConnectConfig("localhost", controlPort, udpPort, transferPort,
+                directory.resolve("staging-udp"), directory.resolve("downloads-udp"));
+        try (var application = new SecureControlApplication(config, context, "test-only-code");
+             var clientUdp = new DatagramSocket(0)) {
+            Thread acceptor = new Thread(() -> {
+                try { application.run(); } catch (Exception ignored) { }
+            }, "test-udp-acceptor");
+            acceptor.start();
+            try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
+                socket.connect(new java.net.InetSocketAddress("localhost", controlPort), 2000);
+                socket.setSoTimeout(5000);
+                socket.setEnabledProtocols(new String[]{"TLSv1.3"});
+                var parameters = socket.getSSLParameters();
+                parameters.setEndpointIdentificationAlgorithm("HTTPS");
+                socket.setSSLParameters(parameters);
+                socket.startHandshake();
+                var login = Envelope.request(EventType.AUTH_LOGIN, UUID.randomUUID(), null,
+                        JsonNodeFactory.instance.objectNode().put("displayName", "UdpUser")
+                                .put("accessCode", "test-only-code")
+                                .put("udpPort", clientUdp.getLocalPort()));
+                socket.getOutputStream().write((EnvelopeCodec.encode(login) + "\n").getBytes(StandardCharsets.UTF_8));
+                socket.getOutputStream().flush();
+                var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                Envelope authOk = EnvelopeCodec.decode(reader.readLine());
+                assertEquals(EventType.AUTH_OK, authOk.type());
+                Object presence = field(application, "presence");
+                Map<?, ?> endpoints = (Map<?, ?>) field(presence, "endpoints");
+                await(() -> endpoints.containsKey(authOk.sessionId()));
+                assertEquals(clientUdp.getLocalPort(), ((java.net.InetSocketAddress) endpoints.get(authOk.sessionId())).getPort());
+                var disconnect = Envelope.request(EventType.DISCONNECT, UUID.randomUUID(), authOk.sessionId(),
+                        JsonNodeFactory.instance.objectNode().put("reason", "done"));
+                socket.getOutputStream().write((EnvelopeCodec.encode(disconnect) + "\n").getBytes(StandardCharsets.UTF_8));
+                socket.getOutputStream().flush();
+                await(() -> !endpoints.containsKey(authOk.sessionId()));
+            } finally {
+                application.close();
+                acceptor.join(3000);
+            }
         }
     }
 
