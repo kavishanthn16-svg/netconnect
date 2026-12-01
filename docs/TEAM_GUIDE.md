@@ -166,6 +166,7 @@ mvn -B -pl server -am "-Dtest=NioFileServerIntegrationTest,NioHandshakeTest" "-D
 | `PKIX path building failed` | The client does not trust the server certificate. Get `server.cer` from the server PC and delete `%LOCALAPPDATA%\NetConnect\client-trusted.p12`, then run the client again. |
 | Cannot connect from another PC | Wrong IP (using a virtual adapter), firewall rules missing, Wi-Fi set to Public, or PCs on different networks. |
 | Certificate name mismatch | You connected by a name/IP not in the certificate. Delete the server's `%LOCALAPPDATA%\NetConnect\server.p12` and restart the server so it regenerates with current IPs; send the new `server.cer` to clients. |
+| Chat works but file transfer fails ("Waiting for file data...") | The server must tell clients a reachable host for port 5052. `start-server.bat` now sets `NETCONNECT_SERVER_HOST` to the Wi-Fi IP automatically and prints `File-transfer host advertised to clients: <ip>`. If it says `localhost`, set it by hand before starting the server: `$env:NETCONNECT_SERVER_HOST = "<wifi-ip>"`. Also check the firewall allows TCP 5052. |
 | Port already in use | An old server is still running. Close it (or end the `java` process) and try again. |
 | Name already taken | Someone is logged in with that name. Use another or wait for them to disconnect. |
 | Login rejected | Wrong access code. |
